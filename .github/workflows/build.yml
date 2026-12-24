@@ -1,0 +1,89 @@
+name: APK Derle
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Depoyu indir
+        uses: actions/checkout@v6
+
+      - name: Dosyalari bul ve yerlestir
+        shell: bash
+        run: |
+          set -u
+          P="$RUNNER_TEMP/proje"
+          J="app/src/main/java/com/videoal/app"
+          rm -rf "$P"
+          mkdir -p "$P/$J"
+          echo "Depodaki dosyalar:"
+          find . -type f -not -path './.git/*' | sort
+          hata=0
+
+          yerlestir() {
+            hedef="$1"
+            desen="$2"
+            secilen=""
+            boyut=0
+            while IFS= read -r -d '' f; do
+              if grep -q 'runs-on:' "$f"; then continue; fi
+              if grep -qE -e "$desen" "$f"; then
+                s=$(wc -c < "$f")
+                if [ "$s" -gt "$boyut" ]; then secilen="$f"; boyut=$s; fi
+              fi
+            done < <(find . -type f -not -path './.git/*' -print0)
+            if [ -z "$secilen" ]; then
+              echo "::error::KODU BULUNAMADI: $hedef"
+              hata=1
+              return
+            fi
+            echo "BULUNDU: $secilen  -->  $hedef"
+            sed -e '1s/^\xEF\xBB\xBF//' -e 's/\r$//' -e '/^[[:space:]]*```/d' -e '/^###/d' "$secilen" \
+              | sed -e '/[^[:space:]]/,$!d' > "$P/$hedef"
+          }
+
+          yerlestir settings.gradle '^[[:space:]]*pluginManagement'
+          yerlestir app/build.gradle 'com\.android\.application'
+          yerlestir app/src/main/AndroidManifest.xml '^[[:space:]]*<manifest'
+          yerlestir "$J/MotionNet.java" '^[[:space:]]*(public )?(final )?class MotionNet( |\{|$)'
+          yerlestir "$J/Video.java" '^[[:space:]]*(public )?(final )?class Video( |\{|$)'
+          yerlestir "$J/MainActivity.java" '^[[:space:]]*(public )?(final )?class MainActivity( |\{|$)'
+          exit $hata
+
+      - name: Java kur
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Gradle kur
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.7'
+
+      - name: APK derle
+        run: |
+          gradle -p "$RUNNER_TEMP/proje" :app:assembleDebug --no-daemon --stacktrace
+          cp "$RUNNER_TEMP/proje/app/build/outputs/apk/debug/app-debug.apk" videoal.apk
+
+      - name: APK yedegini yukle
+        uses: actions/upload-artifact@v6
+        with:
+          name: videoal-apk
+          path: videoal.apk
+
+      - name: Release olustur (telefondan direkt indirme)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v${{ github.run_number }}-${{ github.run_attempt }}" videoal.apk \
+            --title "Videoal ${{ github.run_number }}" \
+            --notes "videoal.apk dosyasini telefona indirip kurun." \
+            --target "${{ github.sha }}"
